@@ -141,7 +141,7 @@ export function LobbyScreen() {
   };
 
   // Once match has started, render GameScreen wired to live host/client callbacks
-  if (screen === 'playing' && lobby?.started) {
+  if (screen === 'playing') {
     return (
       <GameScreen
         onSendMultiplayerAction={handleMpAction}

@@ -2,6 +2,8 @@ import Peer, { type DataConnection } from 'peerjs';
 import type { GameAction, GameState } from '../engine/types';
 import {
   buildPeerOptions,
+  ChunkAssembler,
+  encodeNetMessages,
   PROTOCOL_VERSION,
   roomCodeToPeerId,
   type ChatMessage,
@@ -39,6 +41,7 @@ export class MultiplayerClient {
   }
 
   private connectTimer: number | null = null;
+  private assembler = new ChunkAssembler();
 
   connect(): void {
     if (!/^[A-Z0-9]{5}$/.test(this.roomCode)) {
@@ -46,8 +49,19 @@ export class MultiplayerClient {
       return;
     }
 
+    this.assembler.clear();
     const peer = new Peer(buildPeerOptions());
     this.peer = peer;
+
+    peer.on('disconnected', () => {
+      if (!peer.destroyed && this.peer === peer) {
+        try {
+          peer.reconnect();
+        } catch {
+          // Ignore transient reconnect error; active WebRTC DataChannel can persist
+        }
+      }
+    });
 
     peer.on('open', () => {
       if (peer.destroyed || this.peer !== peer) return;
@@ -80,7 +94,9 @@ export class MultiplayerClient {
       conn.on('data', (raw) => {
         const msg = raw as NetMessage;
         if (!msg || msg.version !== PROTOCOL_VERSION) return;
-        this.handleMessage(msg);
+        const assembled = this.assembler.feed(msg);
+        if (!assembled) return;
+        this.handleMessage(assembled);
       });
 
       conn.on('close', () => {
@@ -126,6 +142,7 @@ export class MultiplayerClient {
       window.clearInterval(this.pingTimer);
       this.pingTimer = null;
     }
+    this.assembler.clear();
     this.conn?.close();
     this.peer?.destroy();
     this.conn = null;
@@ -205,7 +222,9 @@ export class MultiplayerClient {
 
   private send(msg: NetMessage): void {
     if (this.conn?.open) {
-      this.conn.send(msg);
+      for (const frame of encodeNetMessages(msg)) {
+        this.conn.send(frame);
+      }
     }
   }
 }

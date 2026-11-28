@@ -6,6 +6,8 @@ import { createGameState } from '../engine/state';
 import type { GameAction, GameSetupConfig, GameState, MapDefinition } from '../engine/types';
 import {
   buildPeerOptions,
+  ChunkAssembler,
+  encodeNetMessages,
   generateRoomCode,
   PROTOCOL_VERSION,
   roomCodeToPeerId,
@@ -35,6 +37,7 @@ export class MultiplayerHost {
   private chat: ChatMessage[] = [];
   private callbacks: HostCallbacks;
   private reconnectCheckTimer: number | null = null;
+  private assembler = new ChunkAssembler();
 
   constructor(
     hostName: string,
@@ -166,6 +169,7 @@ export class MultiplayerHost {
       conn.close();
     }
     this.connections.clear();
+    this.assembler.clear();
     this.peer?.destroy();
     this.peer = null;
   }
@@ -176,15 +180,24 @@ export class MultiplayerHost {
     conn.on('data', (raw) => {
       const msg = raw as NetMessage;
       if (!msg || msg.version !== PROTOCOL_VERSION) return;
-      this.handleMessage(conn, msg);
+      const assembled = this.assembler.feed(msg);
+      if (!assembled) return;
+      this.handleMessage(conn, assembled);
     });
 
     conn.on('error', () => {
-      this.connections.delete(conn.peer);
+      // Only remove dead connections on 'close' so transient errors never drop active clients.
+      if (!conn.open && this.connections.get(conn.peer) === conn) {
+        this.connections.delete(conn.peer);
+      }
     });
 
     conn.on('close', () => {
-      this.connections.delete(conn.peer);
+      if (this.connections.get(conn.peer) === conn) {
+        this.connections.delete(conn.peer);
+      } else {
+        return;
+      }
       for (const slot of this.lobby.slots) {
         if (slot.peerId === conn.peer) {
           slot.connected = false;
@@ -512,12 +525,18 @@ export class MultiplayerHost {
   }
 
   private broadcast(msg: NetMessage): void {
+    const frames = encodeNetMessages(msg);
     for (const conn of this.connections.values()) {
-      if (conn.open) conn.send(msg);
+      if (conn.open) {
+        for (const frame of frames) conn.send(frame);
+      }
     }
   }
 
   private sendTo(conn: DataConnection, msg: NetMessage): void {
-    if (conn.open) conn.send(msg);
+    if (!conn.open) return;
+    for (const frame of encodeNetMessages(msg)) {
+      conn.send(frame);
+    }
   }
 }
